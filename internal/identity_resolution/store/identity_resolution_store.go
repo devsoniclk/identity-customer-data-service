@@ -178,7 +178,8 @@ func InsertReviewTask(ctx context.Context, orgID string, task model.ReviewTask) 
 				}
 				if countOf(pairRows) > 0 {
 					if _, deleteErr := dbClient.ExecuteQueryContext(ctx, scripts.IRDeletePendingReviewTask,
-						task.CandidateProfileID, task.IncomingProfileID, constants.ReviewStatusPending); deleteErr != nil {
+						task.CandidateProfileID, task.IncomingProfileID,
+						constants.ReviewStatusPending); deleteErr != nil {
 						return errors2.NewServerError(errors2.ErrorMessage{
 							Code:    errors2.IRReviewTaskFailed.Code,
 							Message: errors2.IRReviewTaskFailed.Message,

@@ -117,6 +117,22 @@ func scanProfileData(row map[string]interface{}) model.ProfileData {
 
 // InsertReviewTask stores a pending review task. If the reverse pair already has a pending task, that task is
 // flipped to this direction and updated with the new score and explanation instead.
+// countOf reads the COUNT(*) alias of a single-row result as an int.
+func countOf(rows []map[string]interface{}) int {
+	if len(rows) == 0 {
+		return 0
+	}
+	switch c := rows[0]["count"].(type) {
+	case int64:
+		return int(c)
+	case float64:
+		return int(c)
+	case int:
+		return c
+	}
+	return 0
+}
+
 func InsertReviewTask(ctx context.Context, orgID string, task model.ReviewTask) error {
 	logger := log.GetLogger()
 
@@ -145,19 +161,53 @@ func InsertReviewTask(ctx context.Context, orgID string, task model.ReviewTask) 
 				count = int(c)
 			}
 			if count > 0 {
-				// Mirror task exists. Flip it so the latest profile
-				breakdownJSON, _ := json.Marshal(task.ScoreBreakdown)
-				updateQuery := scripts.IRUpdateMirrorReviewTask
-				_, updateErr := dbClient.ExecuteQueryContext(ctx, updateQuery,
-					task.IncomingProfileID, task.CandidateProfileID,
-					task.MatchScore, string(breakdownJSON),
-					task.CandidateProfileID, task.IncomingProfileID, constants.ReviewStatusPending,
-					explanationJSON(task.Explanation))
-				if updateErr != nil {
-					logger.Warn(fmt.Sprintf("Store: failed to flip mirror task '%s' ↔ '%s'",
-						task.IncomingProfileID, task.CandidateProfileID), log.Error(updateErr))
+				// A merge cancels the pair's task and keeps its row, so the direction being
+				// scored can already have a row of its own (cancelled, rejected, or decided).
+				// Flipping the mirror task onto that row breaks uq_review_task_profiles, and
+				// the failed statement takes the whole transaction with it, so the task is
+				// lost. Drop the pending mirror instead and let the insert below reopen the
+				// row of the direction being scored with the new evidence.
+				pairRows, pairErr := dbClient.ExecuteQueryContext(ctx, scripts.IRReviewTaskPairExists,
+					task.IncomingProfileID, task.CandidateProfileID)
+				if pairErr != nil {
+					return errors2.NewServerError(errors2.ErrorMessage{
+						Code:        errors2.IRReviewTaskFailed.Code,
+						Message:     errors2.IRReviewTaskFailed.Message,
+						Description: "Failed to read the review task for the pair.",
+					}, pairErr)
 				}
-				return nil
+				if countOf(pairRows) > 0 {
+					if _, deleteErr := dbClient.ExecuteQueryContext(ctx, scripts.IRDeletePendingReviewTask,
+						task.CandidateProfileID, task.IncomingProfileID, constants.ReviewStatusPending); deleteErr != nil {
+						return errors2.NewServerError(errors2.ErrorMessage{
+							Code:    errors2.IRReviewTaskFailed.Code,
+							Message: errors2.IRReviewTaskFailed.Message,
+							Description: fmt.Sprintf("Failed to replace the review task for profiles %s → %s",
+								task.IncomingProfileID, task.CandidateProfileID),
+						}, deleteErr)
+					}
+				} else {
+					// Mirror task exists and the direction being scored has no row. Flip it so
+					// the latest profile
+					breakdownJSON, _ := json.Marshal(task.ScoreBreakdown)
+					updateQuery := scripts.IRUpdateMirrorReviewTask
+					_, updateErr := dbClient.ExecuteQueryContext(ctx, updateQuery,
+						task.IncomingProfileID, task.CandidateProfileID,
+						task.MatchScore, string(breakdownJSON),
+						task.CandidateProfileID, task.IncomingProfileID, constants.ReviewStatusPending,
+						explanationJSON(task.Explanation))
+					if updateErr != nil {
+						logger.Error(fmt.Sprintf("Store: failed to flip mirror task '%s' ↔ '%s'",
+							task.IncomingProfileID, task.CandidateProfileID), log.Error(updateErr))
+						return errors2.NewServerError(errors2.ErrorMessage{
+							Code:    errors2.IRReviewTaskFailed.Code,
+							Message: errors2.IRReviewTaskFailed.Message,
+							Description: fmt.Sprintf("Failed to create review task for profiles %s → %s",
+								task.IncomingProfileID, task.CandidateProfileID),
+						}, updateErr)
+					}
+					return nil
+				}
 			}
 		}
 	}

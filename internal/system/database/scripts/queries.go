@@ -792,6 +792,19 @@ var IRMirrorReviewTaskExists = newQuery("CDS-IDR-09",
 	`SELECT COUNT(*) AS count FROM review_tasks
 				 WHERE incoming_profile_id = $1 AND candidate_profile_id = $2 AND status = $3`)
 
+// IRReviewTaskPairExists reports whether the pair already has a row in the direction being
+// scored, whatever its status. A cancelled or rejected row still holds the pair's unique key.
+var IRReviewTaskPairExists = newQuery("CDS-IDR-27",
+	`SELECT COUNT(*) AS count FROM review_tasks
+				 WHERE incoming_profile_id = $1 AND candidate_profile_id = $2`)
+
+// IRDeletePendingReviewTask removes the PENDING task for exactly (incoming, candidate). It is
+// used when the direction being scored already has a row of its own: that row is reopened with
+// the new score, so the pending mirror task must go rather than be flipped onto it.
+var IRDeletePendingReviewTask = newQuery("CDS-IDR-28",
+	`DELETE FROM review_tasks
+				 WHERE incoming_profile_id = $1 AND candidate_profile_id = $2 AND status = $3`)
+
 // IRUpdateMirrorReviewTask flips the direction of a mirror task and refreshes its evidence.
 var IRUpdateMirrorReviewTask = newQuery("CDS-IDR-10",
 	`UPDATE review_tasks

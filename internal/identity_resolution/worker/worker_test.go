@@ -87,3 +87,37 @@ func TestInsertReviewTaskForAProfileMergedSinceItWasScored(t *testing.T) {
 		})
 	}
 }
+
+// TestInsertReviewTaskWhenTheTargetDirectionAlreadyHasARow covers the pair that already has a
+// cancelled row in the direction being scored. A merge cancels A→B and keeps its row, B→A is
+// raised later, and A is then evaluated again: flipping B→A to A→B breaks
+// uq_review_task_profiles, and the review task is lost.
+func TestInsertReviewTaskWhenTheTargetDirectionAlreadyHasARow(t *testing.T) {
+	db := reviewTaskDB(t)
+
+	require.NoError(t, insertReviewTask(context.Background(), testOrgID, "a",
+		scoredCandidate{id: "b", similarity: 0.8}, 0.75, nil))
+	// A merge cancels the task and keeps its row.
+	_, err := db.Exec(`UPDATE review_tasks SET status = 'CANCELLED' WHERE incoming_profile_id = 'a'`)
+	require.NoError(t, err)
+
+	// B is evaluated: no PENDING A→B exists, so B→A is inserted.
+	require.NoError(t, insertReviewTask(context.Background(), testOrgID, "b",
+		scoredCandidate{id: "a", similarity: 0.8}, 0.75, nil))
+
+	// A is evaluated again, with a better score.
+	require.NoError(t, insertReviewTask(context.Background(), testOrgID, "a",
+		scoredCandidate{id: "b", similarity: 0.9}, 0.75, nil))
+
+	var pending int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM review_tasks WHERE status = 'PENDING'`).Scan(&pending))
+	require.Equal(t, 1, pending, "the pair must keep exactly one PENDING task")
+
+	var incoming, candidate string
+	var score float64
+	require.NoError(t, db.QueryRow(`SELECT incoming_profile_id, candidate_profile_id, match_score
+		FROM review_tasks WHERE status = 'PENDING'`).Scan(&incoming, &candidate, &score))
+	require.Equal(t, "a", incoming)
+	require.Equal(t, "b", candidate)
+	require.InDelta(t, 0.9, score, 0.001)
+}

@@ -22,12 +22,23 @@ package config
 import (
 	"net"
 	"strconv"
+	"strings"
 )
 
 // AddrConfig is the address the server listens on.
 type AddrConfig struct {
 	Port int    `yaml:"port"`
 	Host string `yaml:"host"`
+}
+
+// Address formats the configured host and port for a listener. Accept brackets
+// around a host for compatibility with deployment files that supplied them.
+func (a AddrConfig) Address() string {
+	host := a.Host
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	return net.JoinHostPort(host, strconv.Itoa(a.Port))
 }
 
 // LogConfig configures the three log types of CDS: the application log (app), the access log
@@ -440,12 +451,12 @@ func (c Config) SyncSeparate() bool {
 	if c.Sync.Addr.Port == 0 {
 		return false
 	}
-	return c.syncHost() != c.Addr.Host || c.Sync.Addr.Port != c.Addr.Port
+	return c.SyncAddress() != c.Addr.Address()
 }
 
 // SyncAddress is the address of the sync listener: sync.addr, on the host of addr when it names none.
 func (c Config) SyncAddress() string {
-	return net.JoinHostPort(c.syncHost(), strconv.Itoa(c.Sync.Addr.Port))
+	return (AddrConfig{Host: c.syncHost(), Port: c.Sync.Addr.Port}).Address()
 }
 
 func (c Config) syncHost() string {

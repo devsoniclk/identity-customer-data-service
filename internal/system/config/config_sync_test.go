@@ -47,3 +47,26 @@ func TestSyncListenerPlace(t *testing.T) {
 	cfg.Sync.Addr.Host = "::1"
 	assert.Equal(t, "[::1]:8901", cfg.SyncAddress())
 }
+
+func TestListenerAddress(t *testing.T) {
+	for _, tc := range []struct{ host, want string }{
+		{"localhost", "localhost:8900"},
+		{"127.0.0.1", "127.0.0.1:8900"},
+		{"::1", "[::1]:8900"},
+		{"[::1]", "[::1]:8900"},
+		{"::", "[::]:8900"},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			cfg := Config{Addr: AddrConfig{Host: tc.host, Port: 8900}}
+			assert.Equal(t, tc.want, cfg.Addr.Address())
+			cfg.Sync.Addr.Port = 8900
+			assert.Equal(t, tc.want, cfg.SyncAddress())
+		})
+	}
+}
+
+func TestIPv6BracketsDoNotCreateAnotherListener(t *testing.T) {
+	cfg := Config{Addr: AddrConfig{Host: "[::1]", Port: 8900},
+		Sync: SyncConfig{Addr: AddrConfig{Host: "::1", Port: 8900}}}
+	assert.False(t, cfg.SyncSeparate())
+}

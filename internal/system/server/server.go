@@ -200,7 +200,7 @@ func Run(cdsHome string) {
 	// Initialize the runner of the background jobs, such as the purge of the values of deleted schema attributes
 	workers.StartBackgroundJobWorker()
 
-	serverAddr := fmt.Sprintf("%s:%d", cdsConfig.Addr.Host, cdsConfig.Addr.Port)
+	serverAddr := cdsConfig.Addr.Address()
 	publicMux, syncMux := initMultiplexers(cdsConfig.SyncSeparate())
 	mux := logStreams.wrap(newCORSMiddleware(publicMux))
 

@@ -23,10 +23,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 
 	"github.com/wso2/identity-customer-data-service/internal/system/certs"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
@@ -94,7 +92,7 @@ func validateSync(cfg config.Config) error {
 // that: [customer_data_service] sync_url at the sync port and server_url at addr with a sync listener of its
 // own, or server_url alone at addr without one.
 func syncModeGuidance(cfg config.Config) string {
-	addr := net.JoinHostPort(cfg.Addr.Host, strconv.Itoa(cfg.Addr.Port))
+	addr := cfg.Addr.Address()
 	if cfg.SyncSeparate() {
 		return fmt.Sprintf("Identity server: set sync_url to the sync port, %s, and server_url to addr, %s.",
 			cfg.SyncAddress(), addr)

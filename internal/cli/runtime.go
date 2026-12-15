@@ -23,10 +23,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	"gopkg.in/yaml.v2"
+
+	"github.com/wso2/identity-customer-data-service/internal/system/config"
 )
 
 // loopback is where a server listening on every address answers locally.
@@ -38,17 +39,11 @@ const loopback = "127.0.0.1"
 // only these fields so that an unresolved ${PLACEHOLDER} elsewhere in the file
 // — normal before the first start — cannot stop `start` from checking the address.
 type runtimeConfig struct {
-	Addr struct {
-		Host string `yaml:"host"`
-		Port int    `yaml:"port"`
-	} `yaml:"addr"`
+	Addr config.AddrConfig `yaml:"addr"`
 	Sync struct {
-		Addr struct {
-			Host string `yaml:"host"`
-			Port int    `yaml:"port"`
-		} `yaml:"addr"`
-		RequireClientCert bool   `yaml:"require_client_cert"`
-		ClientTrustStore  string `yaml:"client_trust_store"`
+		Addr              config.AddrConfig `yaml:"addr"`
+		RequireClientCert bool              `yaml:"require_client_cert"`
+		ClientTrustStore  string            `yaml:"client_trust_store"`
 	} `yaml:"sync"`
 	ServerURL string `yaml:"server_url"`
 	TLS       struct {
@@ -121,11 +116,8 @@ func (c *runtimeConfig) certDir(cdsHome string) string {
 // an operator may have pointed at a load balancer — a liveness check has to
 // reach this process, not the deployment.
 func (c *runtimeConfig) localBase() string {
-	host := c.Addr.Host
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		host = loopback
-	}
-	return "https://" + net.JoinHostPort(host, strconv.Itoa(c.Addr.Port))
+	addr := config.AddrConfig{Host: localConnectHost(c.Addr.Host), Port: c.Addr.Port}
+	return "https://" + addr.Address()
 }
 
 // addressInUse reports whether something is already listening where CDD is
@@ -149,19 +141,30 @@ func (c *runtimeConfig) syncAddressInUse() bool {
 // the runtime decides it: sync.addr names a port, and an address other than
 // addr.
 func (c *runtimeConfig) syncSeparate() bool {
-	return c.Sync.Addr.Port != 0 && (c.Sync.Addr.Host != c.Addr.Host || c.Sync.Addr.Port != c.Addr.Port)
+	return c.Sync.Addr.Port != 0 && c.Sync.Addr.Address() != c.Addr.Address()
 }
 
 // syncAddress is where CDD is configured to serve the sync endpoints.
 func (c *runtimeConfig) syncAddress() string {
-	return net.JoinHostPort(c.Sync.Addr.Host, strconv.Itoa(c.Sync.Addr.Port))
+	return c.Sync.Addr.Address()
+}
+
+// localConnectHost maps a wildcard bind address to the loopback in the same
+// address family. An IPv6-only listener will not answer on IPv4 loopback.
+func localConnectHost(host string) string {
+	switch host {
+	case "", "0.0.0.0":
+		return loopback
+	case "::", "[::]":
+		return "::1"
+	default:
+		return host
+	}
 }
 
 func listening(host string, port int) bool {
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		host = loopback
-	}
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 2*time.Second)
+	addr := config.AddrConfig{Host: localConnectHost(host), Port: port}
+	conn, err := net.DialTimeout("tcp", addr.Address(), 2*time.Second)
 	if err != nil {
 		return false
 	}

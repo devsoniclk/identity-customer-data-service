@@ -140,3 +140,28 @@ func TestSyncAddressEqualToAddrIsNotASyncPort(t *testing.T) {
 		t.Error("a client trust store was named without a sync port of its own")
 	}
 }
+
+func TestIPv6WildcardUsesIPv6Loopback(t *testing.T) {
+	var cfg runtimeConfig
+	cfg.Addr.Host = "::"
+	cfg.Addr.Port = 8900
+	if got := cfg.localBase(); got != "https://[::1]:8900" {
+		t.Errorf("localBase() = %q, want https://[::1]:8900", got)
+	}
+
+	listener, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	cfg.Addr.Port = listener.Addr().(*net.TCPAddr).Port
+	if !cfg.addressInUse() {
+		t.Error("an IPv6-only listener on the public port was reported as free")
+	}
+	cfg.Sync.Addr.Host = "::"
+	cfg.Sync.Addr.Port = cfg.Addr.Port
+	cfg.Addr.Port = 0
+	if !cfg.syncAddressInUse() {
+		t.Error("an IPv6-only listener on the sync port was reported as free")
+	}
+}

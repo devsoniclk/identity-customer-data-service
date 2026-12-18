@@ -277,8 +277,8 @@ async function ensureReviewQueue() {
   step('Review roles');
   const administratorRole = await ensureRole('administrator', adminWebId);
   await ensureRole('viewer', adminWebId);
-  // The setup user gets the role only when setup created it.
-  if (requestedReviewer || state.roles?.administrator?.id === administratorRole) await assignRole(administratorRole, requestedReviewer || ctx.env.IS_ADMIN_USERNAME);
+  // The setup user gets the role only when setup created it, and only when setup signed in as that user.
+  if (requestedReviewer || (ctx.setupUser && state.roles?.administrator?.id === administratorRole)) await assignRole(administratorRole, requestedReviewer || ctx.setupUser);
   else note(`! Nobody has a review role yet. Assign "${ROLES.administrator.name}" or "${ROLES.viewer.name}" in the Console, or run: npm run setup -- --admin-user=<username>`);
 
   const review = await ensureAccessApp(APP_NAMES.review, REVIEW_SCOPES, 'review');

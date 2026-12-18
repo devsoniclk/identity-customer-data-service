@@ -2,35 +2,70 @@
 Licensed under the Apache License, Version 2.0: http://www.apache.org/licenses/LICENSE-2.0 -->
 # Wayfinder sample
 
-Wayfinder is a small travel site that shows how Customer Data Directory (CDD) builds a customer profile. Visitors browse and save trips as guests. When they sign in with WSO2 Identity Server, CDD unifies the guest profile with their account. The sample also covers consent, recommendations and a newsletter with its own consent. Fuzzy email matching and a review queue for possible matches are optional.
+Wayfinder is a small travel site that shows how Customer Data Directory (CDD) builds a customer profile. Visitors browse and save trips as guests. When they sign in with WSO2 Identity Server or WSO2 Identity Platform (Asgardeo), CDD unifies the guest profile with their account. The sample also covers consent, recommendations and a newsletter with its own consent. Fuzzy email matching and a review queue for possible matches are optional.
 
 An Express backend signs visitors in and calls CDD. It keeps every token and client secret out of the browser.
 
 ## Prerequisites
 
 - Node.js 22.12 or later
-- WSO2 Identity Server 7.3.0 and CDD, connected, with CDD enabled for your organization. See the [installation guide](../../../docs/guides/on-prem-installation.md).
-- An Identity Server administrator account
+- WSO2 Identity Server 7.3.0 and CDD, connected, with CDD enabled for your organization. See the [installation guide](../../../docs/guides/on-prem-installation.md). Or a WSO2 Identity Platform organization with CDD enabled (see [Use WSO2 Identity Platform](#use-wso2-identity-platform)).
+- A setup application (see [Create the setup application](#create-the-setup-application)), or an Identity Server administrator account
 
 ## Set up
+
+### Create the setup application
+
+Setup and cleanup sign in with the client credentials of a machine-to-machine application. In the Console, create an M2M application, such as **Wayfinder setup**, and authorize these API resources on its **Authorization** tab:
+
+| API resource | Scopes |
+| --- | --- |
+| Application Management API | All |
+| API Resource Management API | View API Resource |
+| Identity Governance Management API | View Identity Governance. Also Update Identity Governance for `--enable-self-signup`. |
+
+`--fuzzy-matching` also needs Create and Delete API Resource, the SCIM2 Roles V1/V2 API, and List Users from the SCIM2 Users API.
+
+### Run setup
 
 From this folder:
 
 ```bash
 npm ci
 export NODE_EXTRA_CA_CERTS="<CDD_HOME>/repository/resources/security/server.crt"
-export IS_ADMIN_USERNAME=admin
-read -rs IS_ADMIN_PASSWORD && export IS_ADMIN_PASSWORD
+export IS_BASE_URL='https://localhost:9443'
+export CDD_BASE_URL='https://localhost:8900/t/carbon.super/cds/api/v1'
+export IS_ADMIN_CLIENT_ID=<client_id>
+read -rs IS_ADMIN_CLIENT_SECRET && export IS_ADMIN_CLIENT_SECRET
 npm run setup
+unset IS_ADMIN_CLIENT_SECRET
 ```
 
-`NODE_EXTRA_CA_CERTS` makes Node.js trust the default self-signed certificate. Leave it out if your servers use publicly trusted certificates.
+`NODE_EXTRA_CA_CERTS` makes Node.js trust the default self-signed certificate. Leave it out if your servers use publicly trusted certificates. The URLs shown are the defaults. Change them if your servers run elsewhere, and include the organization path and `/cds/api/v1` in the CDD URL.
 
 Setup registers the applications and CDD resources that the sample needs, and writes their credentials to `backend/.env`. Setup is safe to run again. Apart from the options described below, it changes only resources it created.
 
 If self-registration is off, visitors can't create accounts. Turn it on in the Console, or run `npm run setup -- --enable-self-signup`. This changes an organization-wide setting, and cleanup restores it.
 
-The sample expects IS on `https://localhost:9443` and CDD on `https://localhost:8900`. If yours differ, set `IS_BASE_URL` and `CDD_BASE_URL` before setup.
+### Use WSO2 Identity Platform
+
+Point the sample at your organization instead of localhost, and leave out `NODE_EXTRA_CA_CERTS`. The other commands are the same:
+
+```bash
+export IS_BASE_URL='https://api.asgardeo.io/t/<organization-name>'
+export CDD_BASE_URL="$IS_BASE_URL/cds/api/v1"
+```
+
+Fuzzy matching and the review queue need CDD on localhost, so they aren't available.
+
+### Sign in as an administrator instead
+
+On Identity Server, setup and cleanup can also sign in with an administrator's username and password. Export these instead of `IS_ADMIN_CLIENT_ID` and `IS_ADMIN_CLIENT_SECRET`:
+
+```bash
+export IS_ADMIN_USERNAME=admin
+read -rs IS_ADMIN_PASSWORD && export IS_ADMIN_PASSWORD
+```
 
 ## Run
 
@@ -67,7 +102,7 @@ Fuzzy matching must be enabled in CDD (`identity_resolution.fuzzy_matching_enabl
 
 - a fuzzy matching rule on the email address, unless the organization already has a rule on it
 - a sign-in application and a machine-to-machine application for the review queue
-- the **Review administrator** and **Review viewer** roles, and gives your administrator account the **Review administrator** role. To give it to a different user, use `--admin-user=<username>`, which also turns on fuzzy matching.
+- the **Review administrator** and **Review viewer** roles, and gives your administrator account the **Review administrator** role. To give it to a different user, or when setup signs in with an application, use `--admin-user=<username>`, which also turns on fuzzy matching.
 - `FUZZY_MATCHING=true` in `backend/.env`
 
 | Try | What happens |
@@ -96,7 +131,7 @@ To let someone review matches, assign them the **Review administrator** or **Rev
 
 ## Clean up
 
-With the administrator credentials exported as in setup, run:
+With the URLs and the setup credentials exported as in setup, run:
 
 ```bash
 npm run cleanup

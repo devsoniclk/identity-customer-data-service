@@ -57,6 +57,32 @@ export const SETUP_SCOPES = [
 ];
 export const CLEANUP_SCOPES = ['internal_cds_unification_rule_view', 'internal_cds_unification_rule_delete'];
 
+/**
+ * Management API scopes that setup and cleanup ask for when they sign in with an administrator application.
+ * The Identity Server grants only the scopes that the application is authorized for.
+ */
+export const ADMIN_SCOPES = [
+  'internal_application_mgt_view',
+  'internal_application_mgt_create',
+  'internal_application_mgt_update',
+  'internal_application_mgt_delete',
+  'internal_application_mgt_client_secret_view',
+  'internal_application_internal_api_update',
+  'internal_application_business_api_update',
+  'internal_api_resource_view',
+  'internal_api_resource_create',
+  'internal_api_resource_delete',
+  'internal_role_mgt_view',
+  'internal_role_mgt_create',
+  'internal_role_mgt_update',
+  'internal_role_mgt_users_update',
+  'internal_role_mgt_delete',
+  'internal_user_mgt_list',
+  'internal_user_mgt_view',
+  'internal_governance_view',
+  'internal_governance_update',
+];
+
 export const note = (text) => console.log(`  ${text}`);
 export const step = (text) => console.log(`\n${text}`);
 
@@ -119,21 +145,43 @@ export function blankEnvValues(expected) {
   return blanked;
 }
 
-function createAdminClient(isBaseUrl, username, password) {
-  const authorization = `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`;
-  async function call(method, path, body) {
-    let res;
+const basic = (user, secret) => `Basic ${Buffer.from(`${user}:${secret}`).toString('base64')}`;
+
+/** Signs in with the administrator's username and password, or with the client credentials of an administrator application. */
+function createAdminClient(isBaseUrl, { username, password, clientId, clientSecret }) {
+  let authorization = username ? basic(username, password) : null;
+
+  async function send(url, init) {
     try {
-      res = await fetch(`${isBaseUrl}${path}`, {
-        method,
-        headers: { Authorization: authorization, Accept: 'application/json', ...(body && { 'Content-Type': 'application/json' }) },
-        body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(30_000),
-      });
+      return await fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
     } catch (err) {
       const untrusted = /SELF_SIGNED|UNABLE_TO_VERIFY|CERT/.test(`${err.cause?.code}`);
       throw new Error(`Cannot reach the Identity Server at ${isBaseUrl}.${untrusted ? ' Its certificate is not trusted: export NODE_EXTRA_CA_CERTS (see the README).' : ''}`);
     }
+  }
+
+  // One token is enough: setup and cleanup finish well within its lifetime.
+  async function authorizationHeader() {
+    if (authorization) return authorization;
+    const res = await send(`${isBaseUrl}/oauth2/token`, {
+      method: 'POST',
+      headers: { Authorization: basic(clientId, clientSecret), Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'client_credentials', scope: ADMIN_SCOPES.join(' ') }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.access_token) {
+      throw new Error(`Could not get an access token for the administrator application (${res.status}${data?.error_description ? `: ${data.error_description}` : ''}). Check IS_ADMIN_CLIENT_ID and IS_ADMIN_CLIENT_SECRET.`);
+    }
+    authorization = `Bearer ${data.access_token}`;
+    return authorization;
+  }
+
+  async function call(method, path, body) {
+    const res = await send(`${isBaseUrl}${path}`, {
+      method,
+      headers: { Authorization: await authorizationHeader(), Accept: 'application/json', ...(body && { 'Content-Type': 'application/json' }) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
     const text = await res.text();
     let data = null;
     try {
@@ -148,6 +196,20 @@ function createAdminClient(isBaseUrl, username, password) {
     if (r.status >= 300) throw new Error(`${what} failed (${r.status}${r.data?.description ? `: ${r.data.description}` : ''})`);
     return r;
   };
+
+  async function listApiResources(filter) {
+    const resources = [];
+    let after = '';
+    do {
+      const query = new URLSearchParams({ filter, limit: '100', ...(after && { after }) });
+      const page = must(await call('GET', `/api/server/v1/api-resources?${query}`), 'Listing API resources').data || {};
+      resources.push(...(page.apiResources || []));
+      const next = (page.links || []).find((l) => l.rel === 'next')?.href;
+      const cursor = next ? new URL(next, isBaseUrl).searchParams.get('after') || '' : '';
+      after = cursor !== after ? cursor : '';
+    } while (after);
+    return resources;
+  }
 
   return {
     call,
@@ -169,17 +231,20 @@ function createAdminClient(isBaseUrl, username, password) {
       const have = await this.authorizedScopes(appId);
       scopes = scopes.filter((s) => !have.has(s));
       if (!scopes.length) return;
-      const resources = must(await call('GET', '/api/server/v1/api-resources?limit=200'), 'Listing API resources').data?.apiResources || [];
+      const resources = await listApiResources('identifier sw /cds/api/v1/');
       const owners = {};
       for (const resource of resources.filter((a) => a.identifier.startsWith('/cds/api/v1/'))) {
         const owned = must(await call('GET', `/api/server/v1/api-resources/${resource.id}/scopes`), 'Listing scopes').data || [];
         for (const s of owned) owners[s.name] = resource.id;
       }
       const byResource = {};
-      for (const s of scopes) {
-        if (!owners[s]) throw new Error(`The scope ${s} is not registered in the Identity Server. Is Customer Data Directory enabled?`);
-        (byResource[owners[s]] ??= []).push(s);
+      const unregistered = scopes.filter((s) => !owners[s]);
+      if (unregistered.length) {
+        throw new Error(Object.keys(owners).length
+          ? `The Identity Server does not offer the scopes ${unregistered.join(', ')}, which the sample needs.`
+          : 'The Identity Server has no Customer Data Directory scopes. Is Customer Data Directory enabled?');
       }
+      for (const s of scopes) (byResource[owners[s]] ??= []).push(s);
       const authorized = new Set((must(await call('GET', `/api/server/v1/applications/${appId}/authorized-apis`), 'Reading authorized APIs').data || []).map((a) => a.id));
       for (const [id, list] of Object.entries(byResource)) {
         if (authorized.has(id)) throw new Error(`Some scopes of an API resource are not authorized: ${list.join(', ')}. Authorize them in the Console.`);
@@ -192,17 +257,22 @@ function createAdminClient(isBaseUrl, username, password) {
 /** What setup and cleanup share: the endpoints, the admin client and the record of what setup created. */
 export function createContext(command) {
   const env = process.env;
-  if (!env.IS_ADMIN_USERNAME || !env.IS_ADMIN_PASSWORD) {
-    fail(`Set IS_ADMIN_USERNAME and IS_ADMIN_PASSWORD for this command (see the README), then run: npm run ${command}`);
+  const byApplication = Boolean(env.IS_ADMIN_CLIENT_ID || env.IS_ADMIN_CLIENT_SECRET);
+  const signIn = byApplication
+    ? { clientId: env.IS_ADMIN_CLIENT_ID, clientSecret: env.IS_ADMIN_CLIENT_SECRET }
+    : { username: env.IS_ADMIN_USERNAME, password: env.IS_ADMIN_PASSWORD };
+  if (!Object.values(signIn).every(Boolean)) {
+    fail(`Set IS_ADMIN_USERNAME and IS_ADMIN_PASSWORD, or IS_ADMIN_CLIENT_ID and IS_ADMIN_CLIENT_SECRET of an administrator application, for this command (see the README), then run: npm run ${command}`);
   }
   const isBaseUrl = urlSetting(env, 'IS_BASE_URL');
   const state = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : {};
   return {
     env,
+    setupUser: byApplication ? '' : env.IS_ADMIN_USERNAME,
     isBaseUrl,
     appBaseUrl: urlSetting(env, 'APP_BASE_URL'),
     cddBaseUrl: urlSetting(env, 'CDD_BASE_URL'),
-    admin: createAdminClient(isBaseUrl, env.IS_ADMIN_USERNAME, env.IS_ADMIN_PASSWORD),
+    admin: createAdminClient(isBaseUrl, signIn),
     state,
     save: () => writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 }),
   };

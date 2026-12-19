@@ -250,3 +250,64 @@ func TestHandleErrorWritesServerErrorForOtherErrors(t *testing.T) {
 		t.Errorf("body = %q, want an internal server error", recorder.Body.String())
 	}
 }
+
+func TestTenantDispatcherUnknownSubOrgRecovery(t *testing.T) {
+	previousResolver, previousRecovery := SubOrgResolver, UnknownSubOrgRecovery
+	t.Cleanup(func() { SubOrgResolver, UnknownSubOrgRecovery = previousResolver, previousRecovery })
+
+	subOrgID := "4f088c20"
+	SubOrgResolver = func(_ context.Context, _, _ string) (string, error) {
+		return "", error2.NewClientError(error2.OrganizationNotFound, http.StatusNotFound)
+	}
+	servePath := func(path string) (int, string) {
+		t.Helper()
+		mux := http.NewServeMux()
+		var gotOrg string
+		MountTenantDispatcher(mux, func(w http.ResponseWriter, r *http.Request) {
+			gotOrg = ExtractOrgHandleFromPath(r)
+			w.WriteHeader(http.StatusOK)
+		})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
+		return rec.Code, gotOrg
+	}
+	path := "/t/carbon.super/o/" + subOrgID + "/cds/api/v1/profiles/sync"
+
+	// Without a recovery the organization that is not stored is refused, as before.
+	if code, _ := servePath(path); code != http.StatusNotFound {
+		t.Errorf("no recovery: expected 404, got %d", code)
+	}
+
+	// A recovery that resolves the organization lets the request go ahead with the handle it returns.
+	recovered := ""
+	UnknownSubOrgRecovery = func(_ context.Context, _ *http.Request, _, orgID string) (string, error) {
+		recovered = orgID
+		return subOrgHandle, nil
+	}
+	if code, org := servePath(path); code != http.StatusOK || org != subOrgHandle || recovered != subOrgID {
+		t.Errorf("recovered: got %d %q for %q, expected 200 %q for %q", code, org, recovered,
+			subOrgHandle, subOrgID)
+	}
+
+	// A recovery that refuses the organization refuses the request with its error.
+	UnknownSubOrgRecovery = func(_ context.Context, _ *http.Request, _, _ string) (string, error) {
+		return "", error2.NewClientError(error2.OrganizationNotFound, http.StatusNotFound)
+	}
+	if code, _ := servePath(path); code != http.StatusNotFound {
+		t.Errorf("refused by the recovery: expected 404, got %d", code)
+	}
+
+	// A lookup that failed is not a missing organization, so the recovery is not asked.
+	asked := false
+	UnknownSubOrgRecovery = func(_ context.Context, _ *http.Request, _, _ string) (string, error) {
+		asked = true
+		return subOrgHandle, nil
+	}
+	SubOrgResolver = func(_ context.Context, _, _ string) (string, error) {
+		return "", error2.NewServerError(error2.ErrorMessage{Code: "CDS-15001", Message: "Database error."},
+			nil)
+	}
+	if code, _ := servePath(path); code != http.StatusInternalServerError || asked {
+		t.Errorf("lookup failure: got %d asked=%v, expected 500 and no recovery", code, asked)
+	}
+}

@@ -26,6 +26,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/profile/handler"
 	"github.com/wso2/identity-customer-data-service/internal/system/audit"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
+	"github.com/wso2/identity-customer-data-service/internal/system/utils"
 )
 
 // ProfileService registers the profile endpoints.
@@ -42,6 +43,9 @@ func NewProfileService(mux *http.ServeMux) *ProfileService {
 	}
 
 	const base = constants.APIBasePath + "/v1"
+	// The identity server sends the profile sync of a sub organization before the organization event that stores
+	// the organization, so the sync endpoint accepts an organization that CDS does not store yet.
+	utils.UnknownSubOrgRecovery = handler.RecoverUnknownSubOrg
 	// Register routes using Go 1.22+ ServeMux patterns on the shared mux
 	ps.mux.HandleFunc("GET "+base+"/profiles", ps.profileHandler.GetAllProfiles)
 	ps.mux.HandleFunc("POST "+base+"/profiles", audit.Wrap(audit.ProfileCreate, ps.profileHandler.InitProfile))

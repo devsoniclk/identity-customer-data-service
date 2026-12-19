@@ -190,6 +190,10 @@ func MountTenantDispatcher(mux *http.ServeMux, handlerFunc http.HandlerFunc) {
 			}
 			orgID := segments[0]
 			subOrgHandle, err := SubOrgResolver(r.Context(), orgHandle, orgID)
+			if err != nil && UnknownSubOrgRecovery != nil &&
+				HasClientErrorCode(err, error2.OrganizationNotFound.Code) {
+				subOrgHandle, err = UnknownSubOrgRecovery(r.Context(), r, orgHandle, orgID)
+			}
 			if err != nil {
 				HandleError(w, err)
 				return
@@ -224,6 +228,12 @@ func MountTenantDispatcher(mux *http.ServeMux, handlerFunc http.HandlerFunc) {
 // SubOrgResolver returns the handle of the sub organization of a sub organization path. It returns a
 // client error when the organization is not in the tree, and a server error when the lookup fails.
 var SubOrgResolver func(ctx context.Context, primaryHandle, orgId string) (string, error)
+
+// UnknownSubOrgRecovery handles a request whose sub organization is not in the tree. It returns the handle of
+// the organization once the request may go ahead, or the error the request is refused with. A service sets it
+// for the endpoints that the identity server calls before the organization event that stores the organization,
+// so that a call of the same moment and the event do not have to arrive in that order.
+var UnknownSubOrgRecovery func(ctx context.Context, r *http.Request, primaryHandle, orgID string) (string, error)
 
 // IsSubOrgHandle reports whether the handle belongs to a sub organization.
 var IsSubOrgHandle func(ctx context.Context, orgHandle string) (bool, error)
